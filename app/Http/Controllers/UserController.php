@@ -37,7 +37,7 @@ class UserController extends Controller
         $users = User::query()
             ->datasus()
             ->with(['roles', 'professional.types'])
-            ->where('email', '!=', 'admin@datasus.com')
+            ->where('email', '!=', 'admin.datasus@ses.mt.gov.br')
             ->latest('id')
             ->get();
 

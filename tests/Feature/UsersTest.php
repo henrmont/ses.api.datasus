@@ -112,7 +112,7 @@ describe('Rotas de usuários da api.datasus', function () {
 
     it('lista usuários do módulo DataSUS sem o admin e só regras datasus*', function () {
         $operator = datasusUser(['email' => 'operador@datasus.test', 'module_id' => $this->module->id]);
-        $admin = datasusUser(['email' => 'admin@datasus.com', 'module_id' => $this->module->id]);
+        $admin = datasusUser(['email' => 'admin.datasus@ses.mt.gov.br', 'module_id' => $this->module->id]);
         $outsider = datasusUser(['email' => 'outro@modulo.test', 'module_id' => null]);
         array_push($this->trackedUserIds, $operator->id, $admin->id, $outsider->id);
 
@@ -126,7 +126,7 @@ describe('Rotas de usuários da api.datasus', function () {
 
         expect($emails)
             ->toContain('operador@datasus.test')
-            ->not->toContain('admin@datasus.com')
+            ->not->toContain('admin.datasus@ses.mt.gov.br')
             ->not->toContain('outro@modulo.test');
 
         $datasusRole = datasusRole('datasus-auditor');
