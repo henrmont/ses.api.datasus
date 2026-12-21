@@ -13,12 +13,14 @@ return new class extends Migration
     {
         Schema::create('sia_sihs', function (Blueprint $table) {
             $table->id();
-            $table->integer('competence_id');
+            $table->foreignId('competence_id');
             $table->string('code');
-            $table->string('name');
+            $table->string('name')->nullable();
             $table->string('type');
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['competence_id', 'code', 'type'], 'sia_sihs_competence_code_type_unique');
         });
     }
 

@@ -5,7 +5,6 @@ namespace App\Services;
 use App\Models\Module;
 use App\Models\Professional;
 use App\Models\User;
-use App\Models\UserModule;
 use Exception;
 use Illuminate\Database\Connection;
 use Illuminate\Http\JsonResponse;
@@ -17,32 +16,42 @@ use Spatie\Permission\Models\Role;
 
 class UserService
 {
-    /**
-     * Conexão com o banco padrão (TFD).
-     */
+    private const MODULE_NAME = 'datasus';
+    private const AUTH_CONNECTION = 'auth';
+    private const FALLBACK_DEFAULT_PASSWORD = '3c0#54ud3#m7';
+    private const PROFESSIONAL_FIELDS = [
+        'name',
+        'phone',
+        'registration',
+    ];
+
+    protected ?Module $module;
+
+    public function __construct(
+        protected AuditService $auditService
+    ) {
+        $this->module = Module::where('name', self::MODULE_NAME)->first();
+    }
+
     private function datasus(): Connection
     {
         return DB::connection();
     }
 
-    /**
-     * Conexão com o banco Core.
-     */
     private function auth(): Connection
     {
-        return DB::connection('auth');
+        return DB::connection(self::AUTH_CONNECTION);
     }
-    
-    protected ?Module $module;
 
-    public function __construct()
+    private function resolveDefaultPassword(): string
     {
-        $this->module = Module::where('name', 'datasus')->first();
+        $password = config('services.users.default_password', self::FALLBACK_DEFAULT_PASSWORD);
+
+        return is_string($password) && $password !== ''
+            ? $password
+            : self::FALLBACK_DEFAULT_PASSWORD;
     }
 
-    /**
-     * Criar ou associar usuário ao módulo TFD com seus dados profissionais.
-     */
     public function createUser(Request $request): JsonResponse
     {
         try {
@@ -51,38 +60,40 @@ class UserService
 
             $user = User::where('email', $request->email)->first();
             $professionalPayload = $this->getProfessionalPayload($request);
+            $createdNewUser = false;
 
             if (!$user) {
-                // 1. Insere o usuário na tabela 'users' da conexão 'auth' e obtém o ID
+                $createdNewUser = true;
+
                 $userId = $this->auth()
                     ->table('users')
                     ->insertGetId([
-                        'email'      => $request->email,
-                        'name'       => $request->email,
-                        'password'   => Hash::make('12345678'),
-                        'module_id'  => $this->module?->id,
+                        'email'     => $request->email,
+                        'name'      => $request->email,
+                        'password'  => Hash::make($this->resolveDefaultPassword()),
+                        'module_id' => $this->module?->id,
                     ]);
             } else {
                 $user->update([
-                    'is_valid' => true,
+                    'is_valid'  => true,
                     'module_id' => $this->module?->id,
                 ]);
             }
 
+            $targetUserId = $user ? $user->id : $userId;
+
             $this->auth()
                 ->table('user_modules')
                 ->insert([
-                    'user_id'    => $user ? $user->id : $userId,
-                    'module_id'  => $this->module?->id,
+                    'user_id'   => $targetUserId,
+                    'module_id' => $this->module?->id,
                 ]);
 
-            // 2. Cria o registro do profissional no TFD
             $professional = Professional::create(array_merge(
-                ['user_id' => $user ? $user->id : $userId],
+                ['user_id' => $targetUserId],
                 $professionalPayload
             ));
 
-            // 3. Cria os tipos de profissional associados
             if ($request->has('types') && is_array($request->types)) {
                 foreach ($request->types as $type) {
                     $professional->types()->create([
@@ -94,92 +105,134 @@ class UserService
             $this->datasus()->commit();
             $this->auth()->commit();
 
-            return response()->json(['message' => 'Usuário criado com sucesso.'], JsonResponse::HTTP_OK);
+            $this->auditService->log('createUser', [
+                'target_user_id'   => $targetUserId,
+                'target_email'     => $request->email,
+                'created_new_user' => $createdNewUser,
+                'professional_id'  => $professional->id,
+                'registration'     => $professionalPayload['registration'] ?? null,
+                'types'            => $request->input('types', []),
+            ], $request);
+
+            return response()->json(['message' => 'Usuário criado com sucesso.'], JsonResponse::HTTP_CREATED);
         } catch (Exception $e) {
             $this->datasus()->rollBack();
             $this->auth()->rollBack();
 
-            Log::error('Erro ao criar usuário: ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
+            Log::error('Erro ao criar usuário: ' . $e->getMessage(), [
+                'actor_id'     => auth()->id(),
+                'ip'           => $request->ip(),
+                'target_email' => $request->email,
+                'trace'        => $e->getTraceAsString(),
+            ]);
 
             return response()->json(['message' => $e->getMessage()], JsonResponse::HTTP_BAD_REQUEST);
         }
     }
 
-    /**
-     * Alternar trava de edição (is_editable) do usuário no módulo TFD.
-     */
     public function lockUser(User $user): JsonResponse
     {
         try {
+            $this->auth()->beginTransaction();
+
             $userModule = $user->userModule()
                 ->where('module_id', $this->module?->id)
                 ->firstOrFail();
 
-            $userModule->update([
-                'is_editable' => !$userModule->is_editable,
+            $previousEditable = (bool) $userModule->is_editable;
+            $nextEditable = !$previousEditable;
+            $userModule->update(['is_editable' => $nextEditable]);
+
+            $this->auth()->commit();
+
+            $this->auditService->log('lockUser', [
+                'target_user_id'    => $user->id,
+                'target_email'      => $user->email,
+                'previous_editable' => $previousEditable,
+                'next_editable'     => $nextEditable,
             ]);
 
-            $statusText = $userModule->is_editable ? 'destravado' : 'travado';
+            $statusText = $nextEditable ? 'destravado' : 'travado';
 
-            return response()->json(['message' => "Usuário {$statusText} com sucesso."], JsonResponse::HTTP_OK);
+            return response()->json([
+                'message' => "Usuário {$statusText} com sucesso.",
+            ], JsonResponse::HTTP_OK);
         } catch (Exception $e) {
-            Log::error('Erro ao travar/destravar usuário: ' . $e->getMessage());
+            $this->auth()->rollBack();
+            Log::error('Erro ao alternar trava do usuário: ' . $e->getMessage(), [
+                'actor_id'       => auth()->id(),
+                'ip'             => request()->ip(),
+                'target_user_id' => $user->id,
+                'trace'          => $e->getTraceAsString(),
+            ]);
 
             return response()->json(['message' => $e->getMessage()], JsonResponse::HTTP_BAD_REQUEST);
         }
     }
 
-    /**
-     * Alternar validação de acesso (is_valid) do usuário no módulo TFD.
-     */
     public function validateUser(User $user): JsonResponse
     {
         try {
+            $this->auth()->beginTransaction();
+
             $userModule = $user->userModule()
                 ->where('module_id', $this->module?->id)
                 ->firstOrFail();
 
-            $userModule->update([
-                'is_valid' => !$userModule->is_valid,
-            ]);
+            $previousValid = (bool) $userModule->is_valid;
+            $nextValid = !$previousValid;
+            $userModule->update(['is_valid' => $nextValid]);
 
-            if (!$userModule->is_valid) {
+            if (!$nextValid && $user->module_id === $this->module?->id) {
                 $user->update(['module_id' => null]);
             }
 
             $hasAnyValidModule = $user->userModule()->where('is_valid', true)->exists();
             $user->update(['is_valid' => $hasAnyValidModule]);
 
-            $statusText = $userModule->is_valid ? 'validado' : 'invalidado';
+            $this->auth()->commit();
 
-            return response()->json(['message' => "Usuário {$statusText} com sucesso."], JsonResponse::HTTP_OK);
+            $this->auditService->log('validateUser', [
+                'target_user_id'        => $user->id,
+                'target_email'          => $user->email,
+                'previous_module_valid' => $previousValid,
+                'next_module_valid'     => $nextValid,
+                'user_global_is_valid'  => $hasAnyValidModule,
+            ]);
+
+            $statusText = $nextValid ? 'validado' : 'invalidado';
+
+            return response()->json([
+                'message' => "Usuário {$statusText} com sucesso.",
+            ], JsonResponse::HTTP_OK);
         } catch (Exception $e) {
-            Log::error('Erro ao validar usuário: ' . $e->getMessage());
+            $this->auth()->rollBack();
+            Log::error('Erro ao alternar validação do usuário: ' . $e->getMessage(), [
+                'actor_id'       => auth()->id(),
+                'ip'             => request()->ip(),
+                'target_user_id' => $user->id,
+                'trace'          => $e->getTraceAsString(),
+            ]);
 
             return response()->json(['message' => $e->getMessage()], JsonResponse::HTTP_BAD_REQUEST);
         }
     }
 
-    /**
-     * Atualizar dados do perfil profissional e sincronizar lotações associadas ao usuário.
-     */
     public function updateUser(User $user, Request $request): JsonResponse
     {
         try {
             $this->datasus()->beginTransaction();
 
-            // 1. Atualiza ou cria o registro do profissional
+            $payload = $this->getProfessionalPayload($request);
+
             $professional = $user->professional()->updateOrCreate(
                 ['user_id' => $user->id],
-                $this->getProfessionalPayload($request)
+                $payload
             );
 
-            // 2. Sincroniza as lotações (ProfessionalType)
             if ($request->has('types') && is_array($request->types)) {
-                // Remove os tipos antigos
                 $professional->types()->delete();
 
-                // Prepara e insere os novos tipos
                 $newTypes = array_map(function ($type) {
                     return ['type' => $type];
                 }, $request->types);
@@ -189,29 +242,45 @@ class UserService
 
             $this->datasus()->commit();
 
+            $this->auditService->log('updateUser', [
+                'target_user_id'  => $user->id,
+                'target_email'    => $user->email,
+                'professional_id' => $professional->id,
+                'updated_fields'  => array_keys($payload),
+                'types'           => $request->has('types') ? $request->input('types', []) : null,
+            ], $request);
+
             return response()->json(['message' => 'Usuário atualizado com sucesso.'], JsonResponse::HTTP_OK);
         } catch (Exception $e) {
             $this->datasus()->rollBack();
 
-            Log::error('Erro ao atualizar usuário: ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
+            Log::error('Erro ao atualizar usuário: ' . $e->getMessage(), [
+                'actor_id'       => auth()->id(),
+                'ip'             => $request->ip(),
+                'target_user_id' => $user->id,
+                'trace'          => $e->getTraceAsString(),
+            ]);
 
             return response()->json(['message' => $e->getMessage()], JsonResponse::HTTP_BAD_REQUEST);
         }
     }
 
-    /**
-     * Remover vínculo do usuário com o módulo TFD e seus dados profissionais.
-     */
     public function deleteUser(User $user): JsonResponse
     {
         try {
-            DB::beginTransaction();
+            $this->datasus()->beginTransaction();
+            $this->auth()->beginTransaction();
+
+            $targetEmail = $user->email;
+            $removedModuleId = null;
 
             $userModule = $user->userModule()
                 ->where('module_id', $this->module?->id)
                 ->first();
 
             if ($userModule) {
+                $removedModuleId = $userModule->module_id;
+
                 if ($user->module_id === $userModule->module_id) {
                     $user->update(['module_id' => null]);
                 }
@@ -219,49 +288,73 @@ class UserService
                 $userModule->delete();
             }
 
-            $user->professional()->delete();
+            $deletedProfessionalsCount = $user->professional()->delete();
 
+            $stillHasAnyValidModule = $user->userModule()->where('is_valid', true)->exists();
             if ($user->userModule()->doesntExist()) {
                 $user->update(['is_valid' => false]);
             }
 
-            DB::commit();
+            $this->datasus()->commit();
+            $this->auth()->commit();
+
+            $this->auditService->log('deleteUser', [
+                'target_user_id'              => $user->id,
+                'target_email'                => $targetEmail,
+                'removed_module_id'           => $removedModuleId,
+                'deleted_professionals_count' => $deletedProfessionalsCount,
+                'still_has_any_valid_module'  => $stillHasAnyValidModule,
+            ]);
 
             return response()->json(['message' => 'Usuário excluído com sucesso.'], JsonResponse::HTTP_OK);
         } catch (Exception $e) {
-            DB::rollBack();
-            Log::error('Erro ao excluir usuário: ' . $e->getMessage());
+            $this->datasus()->rollBack();
+            $this->auth()->rollBack();
+            Log::error('Erro ao excluir usuário: ' . $e->getMessage(), [
+                'actor_id'       => auth()->id(),
+                'ip'             => request()->ip(),
+                'target_user_id' => $user->id,
+                'trace'          => $e->getTraceAsString(),
+            ]);
 
             return response()->json(['message' => $e->getMessage()], JsonResponse::HTTP_BAD_REQUEST);
         }
     }
 
-    /**
-     * Sincronizar perfis e permissões do usuário.
-     */
     public function rolesUser(User $user, Request $request): JsonResponse
     {
         try {
-            $roles = Role::findMany($request->input('roles', []));
+            $rawRoles = $request->has('roles') ? $request->input('roles', []) : $request->all();
+            $roleIds = collect($rawRoles)->map(fn ($item) => is_array($item) ? ($item['id'] ?? null) : $item)->filter()->all();
+
+            $roles = Role::findMany($roleIds);
             $user->syncRoles($roles);
+
+            $this->auditService->log('rolesUser', [
+                'target_user_id' => $user->id,
+                'target_email'   => $user->email,
+                'role_ids'       => $roles->pluck('id')->values()->all(),
+                'role_names'     => $roles->pluck('name')->values()->all(),
+            ], $request);
 
             return response()->json(['message' => 'Regras do usuário atualizadas com sucesso.'], JsonResponse::HTTP_OK);
         } catch (Exception $e) {
-            Log::error('Erro ao atualizar regras do usuário: ' . $e->getMessage());
+            Log::error('Erro ao atualizar regras do usuário: ' . $e->getMessage(), [
+                'actor_id'       => auth()->id(),
+                'ip'             => $request->ip(),
+                'target_user_id' => $user->id,
+                'trace'          => $e->getTraceAsString(),
+            ]);
 
             return response()->json(['message' => $e->getMessage()], JsonResponse::HTTP_BAD_REQUEST);
         }
     }
 
-    /**
-     * Extrai e formata os dados do profissional a partir do Request.
-     */
     private function getProfessionalPayload(Request $request): array
     {
-        return $request->only([
-            'name',
-            'cns',
-            'registration',
-        ]);
+        return array_map(
+            fn ($value) => is_string($value) ? trim($value) : $value,
+            $request->only(self::PROFESSIONAL_FIELDS)
+        );
     }
 }

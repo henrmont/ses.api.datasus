@@ -28,7 +28,6 @@ Route::middleware(['api', Auth::class])
 
         // Validações assíncronas (se declaradas no Controller)
         Route::get('exists-email/{email}/{currentEmail?}', 'emailUserExists')->name('exists.email');
-        Route::get('exists-cns/{cns}/{currentCns?}', 'cnsUserExists')->name('exists.cns');
     });
 
 Route::middleware(['api', Auth::class])

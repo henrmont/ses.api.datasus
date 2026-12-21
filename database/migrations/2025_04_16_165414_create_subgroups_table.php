@@ -13,12 +13,15 @@ return new class extends Migration
     {
         Schema::create('subgroups', function (Blueprint $table) {
             $table->id();
-            $table->integer('competence_id');
-            $table->integer('group_id');
+            $table->foreignId('competence_id');
+            $table->foreignId('group_id');
             $table->string('code');
-            $table->string('name');
+            $table->string('name')->nullable();
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['competence_id', 'group_id', 'code'], 'subgroups_competence_group_code_unique');
+            $table->index('group_id');
         });
     }
 

@@ -13,12 +13,15 @@ return new class extends Migration
     {
         Schema::create('service_classifications', function (Blueprint $table) {
             $table->id();
-            $table->integer('competence_id');
-            $table->integer('service_id');
+            $table->foreignId('competence_id');
+            $table->foreignId('service_id');
             $table->string('code');
-            $table->string('name');
+            $table->string('name')->nullable();
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['competence_id', 'service_id', 'code'], 'service_classifications_competence_service_code_unique');
+            $table->index('service_id');
         });
     }
 

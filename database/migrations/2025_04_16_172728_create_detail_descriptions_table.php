@@ -13,11 +13,14 @@ return new class extends Migration
     {
         Schema::create('detail_descriptions', function (Blueprint $table) {
             $table->id();
-            $table->integer('competence_id');
-            $table->integer('detail_id');
-            $table->text('description');
+            $table->foreignId('competence_id');
+            $table->foreignId('detail_id');
+            $table->text('description')->nullable();
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique('detail_id');
+            $table->index('competence_id');
         });
     }
 

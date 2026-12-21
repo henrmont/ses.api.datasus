@@ -13,14 +13,17 @@ return new class extends Migration
     {
         Schema::create('procedure_compatibles', function (Blueprint $table) {
             $table->id();
-            $table->integer('procedure_id');
-            $table->integer('register_id');
-            $table->integer('compatible_procedure_id');
-            $table->integer('compatible_register_id');
+            $table->foreignId('procedure_id');
+            $table->foreignId('register_id');
+            $table->foreignId('compatible_procedure_id');
+            $table->foreignId('compatible_register_id');
             $table->string('type');
-            $table->integer('amount');
+            $table->integer('amount')->nullable();
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['procedure_id', 'register_id', 'compatible_procedure_id', 'compatible_register_id', 'type'], 'procedure_compatibles_unique');
+            $table->index('compatible_procedure_id');
         });
     }
 

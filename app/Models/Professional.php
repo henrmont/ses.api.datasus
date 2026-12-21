@@ -14,7 +14,7 @@ class Professional extends Model
     protected $fillable = [
         'user_id',
         'name',
-        'cns',
+        'phone',
         'registration',
     ];
 

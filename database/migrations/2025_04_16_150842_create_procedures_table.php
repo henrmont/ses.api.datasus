@@ -13,27 +13,33 @@ return new class extends Migration
     {
         Schema::create('procedures', function (Blueprint $table) {
             $table->id();
-            $table->integer('competence_id');
-            $table->integer('group_id');
-            $table->integer('subgroup_id');
-            $table->integer('organization_form_id');
-            $table->integer('financing_id');
-            $table->integer('heading_id')->nullable();
+            $table->foreignId('competence_id');
+            $table->foreignId('group_id')->nullable();
+            $table->foreignId('subgroup_id')->nullable();
+            $table->foreignId('organization_form_id')->nullable();
+            $table->foreignId('financing_id')->nullable();
+            $table->foreignId('heading_id')->nullable();
             $table->string('code');
-            $table->string('name');
-            $table->string('complexity');
-            $table->string('gender');
-            $table->integer('max_execution');
-            $table->integer('days_of_stay');
-            $table->integer('time_of_stay');
-            $table->integer('points');
-            $table->integer('min_age');
-            $table->integer('max_age');
-            $table->float('hospital_procedure_value',16,2);
-            $table->float('outpatient_procedure_value',16,2);
-            $table->float('profissional_procedure_value',16,2);
+            $table->string('name')->nullable();
+            $table->string('complexity')->nullable();
+            $table->string('gender')->nullable();
+            $table->integer('max_execution')->nullable();
+            $table->integer('days_of_stay')->nullable();
+            $table->integer('time_of_stay')->nullable();
+            $table->integer('points')->nullable();
+            $table->integer('min_age')->nullable();
+            $table->integer('max_age')->nullable();
+            $table->decimal('hospital_procedure_value', 12, 2)->default(0);
+            $table->decimal('outpatient_procedure_value', 12, 2)->default(0);
+            $table->decimal('profissional_procedure_value', 12, 2)->default(0);
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['competence_id', 'code'], 'procedures_competence_code_unique');
+            $table->index('group_id');
+            $table->index('subgroup_id');
+            $table->index('organization_form_id');
+            $table->index('financing_id');
         });
     }
 

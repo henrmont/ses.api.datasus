@@ -13,10 +13,13 @@ return new class extends Migration
     {
         Schema::create('procedure_modalities', function (Blueprint $table) {
             $table->id();
-            $table->integer('procedure_id');
-            $table->integer('modality_id');
+            $table->foreignId('procedure_id');
+            $table->foreignId('modality_id');
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['procedure_id', 'modality_id'], 'procedure_modalities_unique');
+            $table->index('modality_id');
         });
     }
 

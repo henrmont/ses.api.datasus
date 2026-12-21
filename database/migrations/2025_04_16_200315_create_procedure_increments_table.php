@@ -13,13 +13,16 @@ return new class extends Migration
     {
         Schema::create('procedure_increments', function (Blueprint $table) {
             $table->id();
-            $table->integer('procedure_id');
-            $table->integer('license_id');
-            $table->float('hospital_percentage_procedure_value',16,2);
-            $table->float('outpatient_percentage_procedure_value',16,2);
-            $table->float('profissional_percentage_procedure_value',16,2);
+            $table->foreignId('procedure_id');
+            $table->foreignId('license_id');
+            $table->decimal('hospital_percentage_procedure_value', 12, 2)->default(0);
+            $table->decimal('outpatient_percentage_procedure_value', 12, 2)->default(0);
+            $table->decimal('profissional_percentage_procedure_value', 12, 2)->default(0);
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['procedure_id', 'license_id'], 'procedure_increments_unique');
+            $table->index('license_id');
         });
     }
 

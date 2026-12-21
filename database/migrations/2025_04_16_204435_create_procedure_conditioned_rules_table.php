@@ -13,10 +13,13 @@ return new class extends Migration
     {
         Schema::create('procedure_conditioned_rules', function (Blueprint $table) {
             $table->id();
-            $table->integer('procedure_id');
-            $table->integer('conditioned_rule_id');
+            $table->foreignId('procedure_id');
+            $table->foreignId('conditioned_rule_id');
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['procedure_id', 'conditioned_rule_id'], 'procedure_conditioned_rules_unique');
+            $table->index('conditioned_rule_id');
         });
     }
 

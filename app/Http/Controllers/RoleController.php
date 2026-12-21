@@ -6,7 +6,6 @@ use App\Services\RoleService;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 
 class RoleController extends Controller
@@ -18,31 +17,25 @@ class RoleController extends Controller
     ) {}
 
     /**
-     * Listar todas as regras do módulo TFD.
+     * Listar todas as regras do módulo DataSUS.
      */
     public function getRoles(): JsonResponse
     {
         $this->authorize('datasus/regra listar');
 
-        $roles = Role::query()
-            ->with('permissions')
-            ->where('name', 'LIKE', 'datasus%')
-            ->orderBy('id', 'desc')
-            ->get();
+        $roles = $this->roleService->getAllRoles();
 
         return response()->json($roles, JsonResponse::HTTP_OK);
     }
 
     /**
-     * Listar todas as permissões do módulo TFD.
+     * Listar todas as permissões do módulo DataSUS.
      */
     public function getPermissions(): JsonResponse
     {
         $this->authorize('datasus/regra listar');
 
-        $permissions = Permission::query()
-            ->where('name', 'LIKE', 'datasus%')
-            ->get();
+        $permissions = $this->roleService->getAllPermissions();
 
         return response()->json($permissions, JsonResponse::HTTP_OK);
     }
@@ -54,17 +47,39 @@ class RoleController extends Controller
     {
         $this->authorize('datasus/regra criar');
 
-        return $this->roleService->createRole($request);
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'permissions' => ['nullable', 'array'],
+            'permissions.*' => ['integer'],
+        ]);
+
+        $this->roleService->createRole($validated);
+
+        return response()->json(
+            ['message' => 'Regra criada com sucesso.'],
+            JsonResponse::HTTP_CREATED
+        );
     }
 
     /**
-     * Atualizar dados de uma regra.
+     * Atualizar dados e permissões de uma regra.
      */
     public function updateRole(Role $role, Request $request): JsonResponse
     {
         $this->authorize('datasus/regra atualizar');
 
-        return $this->roleService->updateRole($role, $request);
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'permissions' => ['nullable', 'array'],
+            'permissions.*' => ['integer'],
+        ]);
+
+        $this->roleService->updateRole($role, $validated);
+
+        return response()->json(
+            ['message' => 'Regra atualizada com sucesso.'],
+            JsonResponse::HTTP_OK
+        );
     }
 
     /**
@@ -74,6 +89,11 @@ class RoleController extends Controller
     {
         $this->authorize('datasus/regra deletar');
 
-        return $this->roleService->deleteRole($role);
+        $this->roleService->deleteRole($role);
+
+        return response()->json(
+            ['message' => 'Regra deletada com sucesso.'],
+            JsonResponse::HTTP_OK
+        );
     }
 }

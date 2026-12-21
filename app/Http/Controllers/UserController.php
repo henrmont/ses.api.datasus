@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Professional;
 use App\Models\User;
 use App\Services\UserService;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
@@ -18,6 +17,9 @@ class UserController extends Controller
         protected UserService $userService
     ) {}
 
+    /**
+     * Retorna o usuário autenticado com seus relacionamentos.
+     */
     public function getMe(): JsonResponse
     {
         $me = User::with('roles.permissions', 'professional.types')->find(auth()->id());
@@ -26,7 +28,7 @@ class UserController extends Controller
     }
 
     /**
-     * Listar usuários do sistema TFD.
+     * Listar usuários do sistema DataSUS.
      */
     public function getUsers(): JsonResponse
     {
@@ -43,7 +45,7 @@ class UserController extends Controller
     }
 
     /**
-     * Listar perfis/roles do TFD.
+     * Listar perfis/roles do DataSUS.
      */
     public function getRoles(): JsonResponse
     {
@@ -60,7 +62,7 @@ class UserController extends Controller
     /**
      * Criar um novo usuário.
      */
-    public function createUser(Request $request)
+    public function createUser(Request $request): JsonResponse
     {
         $this->authorize('datasus/usuário criar');
 
@@ -68,29 +70,9 @@ class UserController extends Controller
     }
 
     /**
-     * Travar/Destravar edição de um usuário.
+     * Atualizar dados completos de um usuário (PUT).
      */
-    public function lockUser(User $user)
-    {
-        $this->authorize('datasus/usuário travar');
-
-        return $this->userService->lockUser($user);
-    }
-
-    /**
-     * Validar/Invalidar status de um usuário.
-     */
-    public function validateUser(User $user)
-    {
-        $this->authorize('datasus/usuário validar');
-
-        return $this->userService->validateUser($user);
-    }
-
-    /**
-     * Atualizar dados de um usuário.
-     */
-    public function updateUser(User $user, Request $request)
+    public function updateUser(User $user, Request $request): JsonResponse
     {
         $this->authorize('datasus/usuário atualizar');
 
@@ -98,9 +80,29 @@ class UserController extends Controller
     }
 
     /**
+     * Alternar estado de bloqueio/edição do usuário no módulo (PATCH /{user}/lock).
+     */
+    public function lockUser(User $user): JsonResponse
+    {
+        $this->authorize('datasus/usuário travar');
+
+        return $this->userService->lockUser($user);
+    }
+
+    /**
+     * Alternar estado de validação do usuário no módulo (PATCH /{user}/validate).
+     */
+    public function validateUser(User $user): JsonResponse
+    {
+        $this->authorize('datasus/usuário validar');
+
+        return $this->userService->validateUser($user);
+    }
+
+    /**
      * Excluir um usuário.
      */
-    public function deleteUser(User $user)
+    public function deleteUser(User $user): JsonResponse
     {
         $this->authorize('datasus/usuário deletar');
 
@@ -108,9 +110,9 @@ class UserController extends Controller
     }
 
     /**
-     * Atualizar as regras/permissões atribuídas ao usuário.
+     * Sincronizar as regras/permissões atribuídas ao usuário (PUT /users/{user}/roles).
      */
-    public function rolesUser(User $user, Request $request)
+    public function rolesUser(User $user, Request $request): JsonResponse
     {
         $this->authorize('datasus/usuário atualizar');
 
@@ -124,31 +126,20 @@ class UserController extends Controller
     */
 
     /**
-     * Verifica se o e-mail informado já existe no banco.
+     * Verifica se o e-mail informado já existe no módulo.
+     * GET /datasus/users/exists-email/{email}/{currentEmail?}
      */
     public function emailUserExists(string $email, ?string $currentEmail = null): JsonResponse
     {
         $this->authorize('datasus/usuário listar');
 
+        $email = strtolower(trim($email));
+        $currentEmail = $currentEmail !== null ? strtolower(trim($currentEmail)) : null;
+
         $exists = User::query()
             ->datasus()
             ->where('email', $email)
             ->when($currentEmail, fn ($query) => $query->where('email', '!=', $currentEmail))
-            ->exists();
-
-        return response()->json($exists, JsonResponse::HTTP_OK);
-    }
-
-    /**
-     * Verifica se o CNS informado já existe no banco.
-     */
-    public function cnsUserExists(string $cns, ?string $currentCns = null): JsonResponse
-    {
-        $this->authorize('datasus/usuário listar');
-
-        $exists = Professional::query()
-            ->where('cns', $cns)
-            ->when($currentCns, fn ($query) => $query->where('cns', '!=', $currentCns))
             ->exists();
 
         return response()->json($exists, JsonResponse::HTTP_OK);

@@ -13,11 +13,14 @@ return new class extends Migration
     {
         Schema::create('procedure_licenses', function (Blueprint $table) {
             $table->id();
-            $table->integer('procedure_id');
-            $table->integer('license_id');
-            $table->integer('license_group_id')->nullable();
+            $table->foreignId('procedure_id');
+            $table->foreignId('license_id');
+            $table->foreignId('license_group_id')->nullable();
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['procedure_id', 'license_id', 'license_group_id'], 'procedure_licenses_unique');
+            $table->index('license_id');
         });
     }
 

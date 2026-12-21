@@ -13,13 +13,17 @@ return new class extends Migration
     {
         Schema::create('organization_forms', function (Blueprint $table) {
             $table->id();
-            $table->integer('competence_id');
-            $table->integer('group_id');
-            $table->integer('subgroup_id');
+            $table->foreignId('competence_id');
+            $table->foreignId('group_id');
+            $table->foreignId('subgroup_id');
             $table->string('code');
-            $table->string('name');
+            $table->string('name')->nullable();
             $table->softDeletes();
             $table->timestamps();
+
+            $table->unique(['competence_id', 'group_id', 'subgroup_id', 'code'], 'organization_forms_competence_hierarchy_code_unique');
+            $table->index('group_id');
+            $table->index('subgroup_id');
         });
     }
 
