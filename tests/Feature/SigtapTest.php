@@ -72,6 +72,14 @@ function sigtapZip(string $competence, array $files): UploadedFile
     return new UploadedFile($path, "TabelaUnificada_{$competence}_v2612101500.zip", 'application/zip', null, true);
 }
 
+/** Importa uma competência pela rota e devolve o id criado. */
+function sigtapImportAs($actor, string $competence): int
+{
+    return (int) datasusRequest(datasusActingAs($actor), 'SigtapController@process', [], [
+        'file' => sigtapZip($competence, sigtapBaseFiles()),
+    ])->assertCreated()->json('report.competence_id');
+}
+
 function sigtapCleanup(): void
 {
     DB::table('competences')->whereIn('name', SIGTAP_TEST_COMPETENCES)->delete();
@@ -89,6 +97,7 @@ describe('Rotas do SIGTAP da api.datasus', function () {
         $this->permissions = [
             'list'   => datasusPermission('datasus/sigtap listar'),
             'import' => datasusPermission('datasus/sigtap importar'),
+            'update' => datasusPermission('datasus/sigtap atualizar'),
         ];
 
         $this->actor = datasusUser(['module_id' => $this->module->id]);
@@ -124,6 +133,13 @@ describe('Rotas do SIGTAP da api.datasus', function () {
         ])->assertForbidden();
 
         expect(DB::table('competences')->where('name', '209912')->exists())->toBeFalse();
+
+        $competenceId = sigtapImportAs($this->actor, '209912');
+        datasusRequest(datasusActingAs($restricted), 'SigtapController@currentCompetence', ['id' => $competenceId])
+            ->assertForbidden();
+
+        // 209912 continua vigente: a troca não aconteceu.
+        expect((bool) DB::table('competences')->where('id', $competenceId)->value('is_current'))->toBeTrue();
     });
 
     it('valida o arquivo enviado na importação', function () {
@@ -203,6 +219,49 @@ describe('Rotas do SIGTAP da api.datasus', function () {
         expect(DB::table('competences')->where('is_current', true)->whereNull('deleted_at')->count())->toBe(1);
     });
 
+    it('torna vigente uma competência e todas as outras passam a is_current = false', function () {
+        $olderId = sigtapImportAs($this->actor, '209912');
+        $newestId = sigtapImportAs($this->actor, '209911');
+
+        // A última importada (209911) é a vigente; 209912 ficou false.
+        expect((bool) DB::table('competences')->where('id', $olderId)->value('is_current'))->toBeFalse();
+
+        datasusRequest(datasusActingAs($this->actor), 'SigtapController@currentCompetence', ['id' => $olderId])
+            ->assertOk()
+            ->assertJsonPath('message', 'Competência 209912 definida como vigente.')
+            ->assertJsonPath('competence.id', $olderId)
+            ->assertJsonPath('competence.is_current', true);
+
+        expect((bool) DB::table('competences')->where('id', $olderId)->value('is_current'))->toBeTrue()
+            ->and((bool) DB::table('competences')->where('id', $newestId)->value('is_current'))->toBeFalse()
+            ->and(DB::table('competences')->where('is_current', true)->count())->toBe(1)
+            ->and(DB::table('competences')->where('is_current', true)->value('id'))->toBe($olderId);
+
+        $listed = collect(
+            datasusRequest(datasusActingAs($this->actor), 'SigtapController@getCompetences')->assertOk()->json()
+        )->keyBy('id');
+        expect((bool) $listed[$olderId]['is_current'])->toBeTrue()
+            ->and((bool) $listed[$newestId]['is_current'])->toBeFalse();
+    });
+
+    it('recusa com 422 tornar vigente a competência que já é a vigente', function () {
+        $competenceId = sigtapImportAs($this->actor, '209912');
+
+        datasusRequest(datasusActingAs($this->actor), 'SigtapController@currentCompetence', ['id' => $competenceId])
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'A competência 209912 já é a vigente.');
+
+        expect(DB::table('competences')->where('is_current', true)->count())->toBe(1);
+    });
+
+    it('responde 404 quando a competência não existe', function () {
+        $missingId = ((int) DB::table('competences')->max('id')) + 1000;
+
+        datasusRequest(datasusActingAs($this->actor), 'SigtapController@currentCompetence', ['id' => $missingId])
+            ->assertNotFound()
+            ->assertJsonPath('message', 'Competência não encontrada.');
+    });
+
     it('recusa quando o nome do arquivo diverge da competência dos dados', function () {
         $files = sigtapBaseFiles();
         $files['tb_procedimento_layout.txt'] = "Coluna,Tamanho,Inicio,Fim,Tipo\r\n"
@@ -277,5 +336,37 @@ describe('SigtapService (importação defensiva)', function () {
             ->toThrow(DomainException::class, 'Nenhum procedimento válido');
 
         expect(DB::table('competences')->where('name', '209912')->exists())->toBeFalse();
+    });
+
+    it('setCurrentCompetence troca a vigente, devolve o model atualizado e registra a auditoria', function () {
+        $older = $this->service->importCompetence(sigtapZip('209912', sigtapBaseFiles()));
+        $newest = $this->service->importCompetence(sigtapZip('209911', sigtapBaseFiles()));
+
+        $competence = $this->service->setCurrentCompetence($older['competence_id']);
+
+        expect((bool) $competence->is_current)->toBeTrue()
+            ->and($competence->id)->toBe($older['competence_id'])
+            ->and((bool) DB::table('competences')->where('id', $newest['competence_id'])->value('is_current'))->toBeFalse()
+            ->and(DB::table('competences')->where('is_current', true)->count())->toBe(1);
+
+        $this->auditMock->shouldHaveReceived('log')->with(
+            'currentSigtapCompetence',
+            Mockery::on(fn (array $data) => $data['competence'] === '209912'
+                && $data['competence_id'] === $older['competence_id']
+                && $data['previous_competence_id'] === $newest['competence_id']),
+            null
+        )->once();
+    });
+
+    it('setCurrentCompetence lança ModelNotFoundException para id inexistente e DomainException se já for vigente', function () {
+        $missingId = ((int) DB::table('competences')->max('id')) + 1000;
+
+        expect(fn () => $this->service->setCurrentCompetence($missingId))
+            ->toThrow(Illuminate\Database\Eloquent\ModelNotFoundException::class);
+
+        $report = $this->service->importCompetence(sigtapZip('209912', sigtapBaseFiles()));
+
+        expect(fn () => $this->service->setCurrentCompetence($report['competence_id']))
+            ->toThrow(DomainException::class, 'A competência 209912 já é a vigente.');
     });
 });

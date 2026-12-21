@@ -7,6 +7,7 @@ use DomainException;
 use Generator;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -280,6 +281,62 @@ class SigtapService
 
     /*
     |--------------------------------------------------------------------------
+    | Vigência
+    |--------------------------------------------------------------------------
+    */
+
+    /**
+     * Torna a competência informada a única vigente: todas as outras passam a is_current = false.
+     *
+     * @throws ModelNotFoundException quando a competência não existe (ou foi excluída).
+     * @throws DomainException quando a competência já é a vigente.
+     */
+    public function setCurrentCompetence(Competence $competence, ?Request $request = null): Competence
+    {
+        if ($competence === null) {
+            throw (new ModelNotFoundException())->setModel(Competence::class, [$competence->id]);
+        }
+
+        if ((bool) $competence->is_current) {
+            throw new DomainException("A competência {$competence->name} já é a vigente.");
+        }
+
+        try {
+            $previousId = $this->datasus()->transaction(function () use ($competence) {
+                // Trava as linhas para duas trocas simultâneas não baterem no índice único parcial.
+                $this->datasus()->table('competences')->lockForUpdate()->get(['id']);
+
+                $previousId = $this->datasus()
+                    ->table('competences')
+                    ->where('is_current', true)
+                    ->value('id');
+
+                $this->makeCurrentCompetence($competence->id, now()->toDateTimeString());
+
+                return $previousId;
+            });
+        } catch (Throwable $e) {
+            Log::error('Erro ao definir a competência SIGTAP vigente: ' . $e->getMessage(), [
+                'actor_id'      => auth()->id(),
+                'ip'            => $request?->ip(),
+                'competence_id' => $competence->id,
+                'trace'         => $e->getTraceAsString(),
+            ]);
+
+            throw $e;
+        }
+
+        $this->auditService->log('currentSigtapCompetence', [
+            'competence'             => $competence->name,
+            'competence_id'          => $competence->id,
+            'previous_competence_id' => $previousId !== null ? (int) $previousId : null,
+        ], $request);
+
+        return $competence->refresh();
+    }
+
+    /*
+    |--------------------------------------------------------------------------
     | Importação
     |--------------------------------------------------------------------------
     */
@@ -333,7 +390,7 @@ class SigtapService
                     throw new DomainException('Nenhum procedimento válido foi encontrado no arquivo tb_procedimento.txt.');
                 }
 
-                $this->makeCurrentCompetence();
+                $this->makeCurrentCompetence($this->competenceId, $this->now);
             });
 
             $this->report['competence_id'] = $this->competenceId;
@@ -806,22 +863,22 @@ class SigtapService
     }
 
     /**
-     * A competência recém-importada passa a ser a única vigente.
-     * Desmarca as outras antes de marcar a nova, por causa do índice único parcial
+     * Torna a competência a única vigente (usado na importação e na troca manual).
+     * Desmarca as outras antes de marcar a escolhida, por causa do índice único parcial
      * (competences_single_current_unique), que só admite uma vigente por vez.
      */
-    private function makeCurrentCompetence(): void
+    private function makeCurrentCompetence(int $competenceId, string $now): void
     {
         $this->datasus()
             ->table('competences')
-            ->where('id', '!=', $this->competenceId)
+            ->where('id', '!=', $competenceId)
             ->where('is_current', true)
-            ->update(['is_current' => false, 'updated_at' => $this->now]);
+            ->update(['is_current' => false, 'updated_at' => $now]);
 
         $this->datasus()
             ->table('competences')
-            ->where('id', $this->competenceId)
-            ->update(['is_current' => true, 'updated_at' => $this->now]);
+            ->where('id', $competenceId)
+            ->update(['is_current' => true, 'updated_at' => $now]);
     }
 
     /*
