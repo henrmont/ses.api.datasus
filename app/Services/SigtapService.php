@@ -298,7 +298,7 @@ class SigtapService
         }
 
         if ((bool) $competence->is_current) {
-            throw new DomainException("A competência {$competence->name} já é a vigente.");
+            throw new DomainException("A competência já é a vigente.");
         }
 
         try {

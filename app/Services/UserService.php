@@ -325,16 +325,35 @@ class UserService
     {
         try {
             $rawRoles = $request->has('roles') ? $request->input('roles', []) : $request->all();
-            $roleIds = collect($rawRoles)->map(fn ($item) => is_array($item) ? ($item['id'] ?? null) : $item)->filter()->all();
+            $requestedIds = collect($rawRoles)
+                ->map(fn ($item) => is_array($item) ? ($item['id'] ?? null) : $item)
+                ->filter(fn ($id) => is_numeric($id))
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->values();
 
-            $roles = Role::findMany($roleIds);
-            $user->syncRoles($roles);
+            // Só regras do DataSUS podem ser atribuídas por este módulo.
+            $moduleRoles = Role::query()
+                ->whereIn('id', $requestedIds)
+                ->where('name', 'like', self::MODULE_NAME . '/%')
+                ->get();
+
+            $ignoredIds = $requestedIds->diff($moduleRoles->pluck('id'))->values()->all();
+
+            // Mantém as regras dos outros módulos (TFD, Homecare...) e o admin/datasus.
+            $otherRoles = $user->roles()
+                ->get()
+                ->reject(fn (Role $role) => str_starts_with($role->name, self::MODULE_NAME . '/'));
+
+            $user->syncRoles($otherRoles->merge($moduleRoles)->unique('id')->values());
 
             $this->auditService->log('rolesUser', [
-                'target_user_id' => $user->id,
-                'target_email'   => $user->email,
-                'role_ids'       => $roles->pluck('id')->values()->all(),
-                'role_names'     => $roles->pluck('name')->values()->all(),
+                'target_user_id'   => $user->id,
+                'target_email'     => $user->email,
+                'role_ids'         => $moduleRoles->pluck('id')->values()->all(),
+                'role_names'       => $moduleRoles->pluck('name')->values()->all(),
+                'kept_other_roles' => $otherRoles->pluck('name')->values()->all(),
+                'ignored_role_ids' => $ignoredIds,
             ], $request);
 
             return response()->json(['message' => 'Regras do usuário atualizadas com sucesso.'], JsonResponse::HTTP_OK);
