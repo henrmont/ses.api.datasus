@@ -11,5 +11,6 @@ class Competence extends Model
 
     protected $fillable = [
         'name',
+        'is_current',
     ];
 }

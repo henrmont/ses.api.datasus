@@ -188,17 +188,19 @@ describe('Rotas do SIGTAP da api.datasus', function () {
         expect(DB::table('competences')->where('name', '209912')->count())->toBe(1);
     });
 
-    it('não troca a vigente ao importar uma competência mais antiga', function () {
+    it('a última competência importada vira a única vigente, mesmo sendo mais antiga', function () {
         datasusRequest(datasusActingAs($this->actor), 'SigtapController@process', [], [
             'file' => sigtapZip('209912', sigtapBaseFiles()),
-        ])->assertCreated();
+        ])->assertCreated()->assertJsonPath('report.is_current', true);
 
         datasusRequest(datasusActingAs($this->actor), 'SigtapController@process', [], [
             'file' => sigtapZip('209911', sigtapBaseFiles()),
-        ])->assertCreated()->assertJsonPath('report.is_current', false);
+        ])->assertCreated()->assertJsonPath('report.is_current', true);
 
         expect(DB::table('competences')->whereIn('name', SIGTAP_TEST_COMPETENCES)->pluck('is_current', 'name')->map(fn ($v) => (bool) $v)->all())
-            ->toEqual(['209911' => false, '209912' => true]);
+            ->toEqual(['209911' => true, '209912' => false]);
+
+        expect(DB::table('competences')->where('is_current', true)->whereNull('deleted_at')->count())->toBe(1);
     });
 
     it('recusa quando o nome do arquivo diverge da competência dos dados', function () {

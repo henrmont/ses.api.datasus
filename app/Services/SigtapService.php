@@ -313,11 +313,13 @@ class SigtapService
                 throw new DomainException("A competência {$competenceName} já foi importada.");
             }
 
-            $isCurrent = $this->datasus()->transaction(function () use ($competenceName) {
+            $this->datasus()->transaction(function () use ($competenceName) {
                 $this->competenceId = $this->datasus()
                     ->table('competences')
                     ->insertGetId([
                         'name'       => $competenceName,
+                        // Entra como não vigente (o default da coluna é true) e só é marcada
+                        // como vigente no fim, depois de desmarcar as outras.
                         'is_current' => false,
                         'created_at' => $this->now,
                         'updated_at' => $this->now,
@@ -331,18 +333,18 @@ class SigtapService
                     throw new DomainException('Nenhum procedimento válido foi encontrado no arquivo tb_procedimento.txt.');
                 }
 
-                return $this->refreshCurrentCompetence($competenceName);
+                $this->makeCurrentCompetence();
             });
 
             $this->report['competence_id'] = $this->competenceId;
-            $this->report['is_current'] = $isCurrent;
+            $this->report['is_current'] = true;
             $this->report['duration_seconds'] = round(microtime(true) - $startedAt, 1);
             $this->report['totals'] = $this->totals();
 
             $this->auditService->log('importSigtap', [
                 'competence'       => $competenceName,
                 'competence_id'    => $this->competenceId,
-                'is_current'       => $isCurrent,
+                'is_current'       => true,
                 'duration_seconds' => $this->report['duration_seconds'],
                 'totals'           => $this->report['totals'],
                 'missing_files'    => $this->report['missing_files'],
@@ -803,18 +805,13 @@ class SigtapService
         ];
     }
 
-    private function refreshCurrentCompetence(string $competenceName): bool
+    /**
+     * A competência recém-importada passa a ser a única vigente.
+     * Desmarca as outras antes de marcar a nova, por causa do índice único parcial
+     * (competences_single_current_unique), que só admite uma vigente por vez.
+     */
+    private function makeCurrentCompetence(): void
     {
-        // Só vira a vigente se for a mais recente: importar uma competência antiga não troca a atual.
-        $latest = $this->datasus()
-            ->table('competences')
-            ->whereNull('deleted_at')
-            ->max('name');
-
-        if ($latest !== $competenceName) {
-            return false;
-        }
-
         $this->datasus()
             ->table('competences')
             ->where('id', '!=', $this->competenceId)
@@ -825,8 +822,6 @@ class SigtapService
             ->table('competences')
             ->where('id', $this->competenceId)
             ->update(['is_current' => true, 'updated_at' => $this->now]);
-
-        return true;
     }
 
     /*

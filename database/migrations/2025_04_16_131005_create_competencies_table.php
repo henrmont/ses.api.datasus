@@ -15,7 +15,7 @@ return new class extends Migration
         Schema::create('competences', function (Blueprint $table) {
             $table->id();
             $table->string('name')->unique();
-            $table->boolean('is_current')->default(false);
+            $table->boolean('is_current')->default(true);
             $table->softDeletes();
             $table->timestamps();
         });
